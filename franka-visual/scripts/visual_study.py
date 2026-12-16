@@ -149,12 +149,14 @@ def load_policy(path):
     import robomimic.utils.file_utils as F
     return F.policy_from_checkpoint(ckpt_path=str(path),device=torch.device('cuda'))
 
-def new_env(c,render=False):
+def new_env(c,render=False, *, wrap_raw=None):
     import robomimic.utils.file_utils as F
     import robomimic.utils.env_utils as E
     metadata=F.get_env_metadata_from_dataset(str(SOURCE_DATA))
     metadata['env_kwargs'].update(camera_names=['agentview'],camera_heights=84,camera_widths=84)
     env=E.create_env_from_metadata(metadata,render=False,render_offscreen=True,use_image_obs=True)
+    if wrap_raw is not None:
+        env = wrap_raw(env)  # Transform each camera frame once, before frame stacking.
     return E.wrap_env_from_config(env,c)
 
 def state_json(state):return {k:v.tolist() if isinstance(v,np.ndarray) else v for k,v in state.items()}
@@ -206,7 +208,7 @@ def episode(policy,env,initial,task,offset,kind,force_horizon=False):
             is_plan=kind!='diffusion_policy' or len(policy.policy.action_queue)==0
             if is_plan:plan_calls+=1
             torch.cuda.synchronize();t=time.perf_counter()
-            with torch.no_grad():act=policy(ob=obs)
+            with torch.no_grad():act=policy(ob={key: obs[key] for key in KEYS})
             torch.cuda.synchronize();duration=time.perf_counter()-t;seconds+=duration;action_times.append(duration)
             if is_plan:planning_times.append(duration)
             if np.shape(act)!=(7,) or not np.isfinite(act).all():raise ValueError('nonfinite or invalid action')
@@ -230,8 +232,10 @@ def batch_iter(c):
         while True:yield from loader
     return iter(batches()),stats
 
-def update(model,batch,step):
+def update(model,batch,step, *, transform=None):
     b=model.process_batch_for_training(batch);b=model.postprocess_batch_for_training(b,obs_normalization_stats=None)
+    if transform is not None:
+        b = transform(b, step)
     info=model.train_on_batch(b,epoch=(step-1)//100+1);model.on_gradient_step();log=model.log_info(info)
     assert all(math.isfinite(float(v)) for v in log.values()),'nonfinite loss or gradient'
     return {k:float(v) for k,v in log.items()}
@@ -308,13 +312,13 @@ def preflight(a):
     result={'prepared':str(PREP),'visual_sha256':digest(DATA),'passed':updates is not None,'started_at':started,'deadline':started+8*3600,'batch':chosen,'updates':updates,'estimates_seconds_with_25pct_margin':estimates,'attempts':attempts,'source_sha256':expected,'dataset_sha256':digest(DATA),'source_dataset_sha256':DATA_SHA,'bc':bc,'diffusion_policy':dp,'message':'resource budget frozen; no quality-based changes' if updates else 'resource limit; formal comparison not started'}
     write(a.out/'result.json',result);print(json.dumps(result,indent=2))
 
-def train_worker(a):
+def train_worker(a, *, transform=None):
     import torch
     setup();seed_all(a.seed);fresh(a.out);c=config(a.kind,a.batch,a.updates,a.seed);write(a.out/'config.json',json.loads(c.dump()))
     batches,stats=batch_iter(c);model=model_for(c);model.set_train();torch.cuda.reset_peak_memory_stats();start=time.perf_counter();history=[]
     with (a.out/'updates.jsonl').open('x') as f:
         for step in range(1,a.updates+1):
-            log=update(model,next(batches),step)
+            log=update(model,next(batches),step,transform=transform)
             if step%100==0:
                 torch.cuda.synchronize();row={'step':step,**log,'elapsed_seconds':time.perf_counter()-start};f.write(json.dumps(row)+'\n');f.flush();history.append(row);print(a.kind,a.seed,step,log,flush=True)
             if step%2000==0:save_model(model,c,a.out/f'step-{step}.pth',step,stats)
@@ -346,10 +350,16 @@ def summarize(test_results,bootstrap=5000):
     for kind in ('bc','diffusion_policy'):
         matrix=[];per_seed=[]
         for seed in SEEDS:
-            r=test_results[f'{kind}-{seed}']['records'];tasks_sorted=sorted({v['task'] for v in r});expected=1 if kind=='bc' else 3
-            vals=[]
-            for t in tasks_sorted:
-                rows=[x for x in r if x['task']==t];assert len(rows)==expected;vals.append(float(np.mean([x['success'] for x in rows])))
+            rows = test_results[f'{kind}-{seed}']['records']
+            offsets = (0,) if kind == 'bc' else OFFSETS
+            outcomes = {(r['task'], r['noise_offset']): r['success'] for r in rows}
+            expected = {(task, off) for task in range(50000, 50100) for off in offsets}
+            if len(outcomes) != len(rows) or outcomes.keys() != expected:
+                raise ValueError(f'incomplete or duplicated test matrix for {kind}-{seed}')
+            if any(type(value) is not bool for value in outcomes.values()):
+                raise ValueError('success must be a boolean')
+            vals = [np.mean([outcomes[task, off] for off in offsets])
+                    for task in range(50000, 50100)]
             matrix.append(vals);per_seed.append(float(np.mean(vals)))
         by_kind[kind]={'success_rates_by_training_seed':per_seed,'mean_success_rate':float(np.mean(per_seed)),'task_means':np.mean(matrix,axis=0).tolist()}
     diff=np.array(by_kind['diffusion_policy']['task_means'])-np.array(by_kind['bc']['task_means']);rng=np.random.RandomState(20261020)

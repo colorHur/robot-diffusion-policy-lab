@@ -1,0 +1,9 @@
+{
+  "development_task": 62000,
+  "actions": 41,
+  "states": 42,
+  "plans": 6,
+  "actions_and_states_exact": true,
+  "initial_sha256": "27ed82f8e9d4a25d87825a37d4e540523df4fee5fb7ecea5d80a39212ef3483f",
+  "checkpoint_sha256": "66f449699c8c747721762a549097b253e20c2530855298d225273adb11a8ef67"
+}
