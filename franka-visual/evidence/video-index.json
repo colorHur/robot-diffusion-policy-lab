@@ -34,5 +34,21 @@
     "video": "media/diffusion_policy-failure.mp4",
     "frames": 201,
     "replay": "saved actual policy trajectory; no additional policy rollout"
+  },
+  {
+    "kind": "diffusion_policy",
+    "variant": "augmented",
+    "condition": "occlusion-24",
+    "task": 65000,
+    "training_seed": 7,
+    "noise_offset": 0,
+    "success": true,
+    "available": true,
+    "source_record": "test/augmented-diffusion_policy-7/occlusion-24/record-65000.json",
+    "video": "media/occlusion-24.mp4",
+    "preview": "media/occlusion-24.gif",
+    "frames": 21,
+    "sha256": "35f60766856677158ee56accd323c3839062103c2647130a2514594e44cf1f54",
+    "replay": "One saved trajectory. Left: original camera. Right: occluded policy input."
   }
 ]
